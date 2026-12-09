@@ -136,6 +136,37 @@ export function computeEqualizacaoTemporada(etapas: Etapa[], categorias: Categor
     .sort((a, b) => b.total - a.total);
 }
 
+/**
+ * Histórico corrida a corrida da nota de equalização de cada piloto na temporada — mesmo
+ * agrupamento por turno+corrida da visão agregada, só que sem somar: cada NotaCorrida fica
+ * disponível individualmente, pra mostrar o detalhe de um piloto (ex.: ao expandir a linha dele
+ * na tabela da temporada) sem precisar trocar o filtro de corrida uma por uma.
+ */
+export function computeEqualizacaoHistorico(etapas: Etapa[], categorias: Categoria[]): Map<string, NotaCorrida[]> {
+  const relevantes = etapas.filter((e) => categorias.includes(e.categoria));
+
+  const grupos = new Map<string, Etapa[]>();
+  for (const e of relevantes) {
+    const key = `${e.turno}|${e.corrida}`;
+    const arr = grupos.get(key) ?? [];
+    arr.push(e);
+    grupos.set(key, arr);
+  }
+
+  const historico = new Map<string, NotaCorrida[]>();
+  for (const grupoEtapas of grupos.values()) {
+    for (const n of computeEqualizacaoCorridas(grupoEtapas)) {
+      const arr = historico.get(n.nome) ?? [];
+      arr.push(n);
+      historico.set(n.nome, arr);
+    }
+  }
+  for (const arr of historico.values()) {
+    arr.sort((a, b) => a.turno - b.turno || a.corrida - b.corrida);
+  }
+  return historico;
+}
+
 /** Traçados distintos usados por um conjunto de etapas — usado pro aviso de consistência do traçado. */
 export function tracadosDistintos(etapas: Etapa[]): number[] {
   return [...new Set(etapas.map((e) => e.tracado).filter((t): t is number => t != null))];
