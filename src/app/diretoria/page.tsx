@@ -1,12 +1,19 @@
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { createClient } from '@/lib/supabase/client';
 import DiretoriaAuthForm from '@/components/DiretoriaAuthForm';
 import PilotChips from '@/components/PilotChips';
 import { etapas, faltas } from '@/data/etapas';
-import { computeEqualizacaoCorridas, computeEqualizacaoTemporada, tracadosDistintos, type NotaCorrida } from '@/lib/equalizacao';
+import {
+  computeEqualizacaoCorridas,
+  computeEqualizacaoTemporada,
+  computeEqualizacaoHistorico,
+  tracadosDistintos,
+  type NotaCorrida,
+  type EqualizacaoPiloto,
+} from '@/lib/equalizacao';
 import { titleCase, formatTempo, CATEGORIA_LABEL } from '@/lib/format';
 import type { Categoria, Etapa } from '@/types';
 
@@ -42,6 +49,69 @@ function TrackFlag({ todasEtapas, etapasSelecionadas }: { todasEtapas: Etapa[]; 
   );
 }
 
+type SortDir = 'asc' | 'desc';
+
+/** Cabeçalho clicável de tabela — clica pra ordenar por essa coluna, clica de novo pra inverter. */
+function SortTh({
+  label,
+  active,
+  dir,
+  onClick,
+  align,
+}: {
+  label: string;
+  active: boolean;
+  dir: SortDir;
+  onClick: () => void;
+  align?: 'left';
+}) {
+  return (
+    <th
+      onClick={onClick}
+      title="Clique para reordenar"
+      style={{ cursor: 'pointer', userSelect: 'none', textAlign: align ?? 'center', color: active ? 'var(--accent)' : undefined }}
+    >
+      {label}
+      {active ? (dir === 'asc' ? ' ▲' : ' ▼') : ''}
+    </th>
+  );
+}
+
+function sortBy<T>(rows: T[], valor: (r: T) => number, dir: SortDir): T[] {
+  const sinal = dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => (valor(a) - valor(b)) * sinal);
+}
+
+type SortKeyCorrida = 'tempoTotal' | 'vmr' | 'top10Media' | 'nota';
+type SortKeyTemporada = 'faltas' | 't1' | 't2' | 't3' | 'corridas' | 'media' | 'total';
+
+const DEFAULT_DIR_CORRIDA: Record<SortKeyCorrida, SortDir> = { tempoTotal: 'asc', vmr: 'asc', top10Media: 'asc', nota: 'desc' };
+const DEFAULT_DIR_TEMPORADA: Record<SortKeyTemporada, SortDir> = {
+  faltas: 'asc',
+  t1: 'desc',
+  t2: 'desc',
+  t3: 'desc',
+  corridas: 'desc',
+  media: 'desc',
+  total: 'desc',
+};
+
+function valorCorrida(key: SortKeyCorrida, n: NotaCorrida): number {
+  return key === 'tempoTotal' ? n.tempoTotal : key === 'vmr' ? n.vmr : key === 'top10Media' ? n.top10Media : n.nota;
+}
+
+function valorTemporada(key: SortKeyTemporada, r: EqualizacaoPiloto, faltasCount: number): number {
+  switch (key) {
+    case 'faltas': return faltasCount;
+    case 't1': return r.porTurno[1];
+    case 't2': return r.porTurno[2];
+    case 't3': return r.porTurno[3];
+    case 'corridas': return r.corridas;
+    case 'media': return r.media;
+    case 'total': return r.total;
+  }
+}
+
 function GrupoEqualizacao({
   titulo,
   corBase,
@@ -69,6 +139,17 @@ function GrupoEqualizacao({
 
   const [corridaKey, setCorridaKey] = useState<string | null>(null);
   const [selecionados, setSelecionados] = useState<string[] | null>(null);
+  const [sortCorrida, setSortCorrida] = useState<{ key: SortKeyCorrida; dir: SortDir }>({ key: 'nota', dir: 'desc' });
+  const [sortTemporada, setSortTemporada] = useState<{ key: SortKeyTemporada; dir: SortDir }>({ key: 'total', dir: 'desc' });
+  const [expandido, setExpandido] = useState<string | null>(null);
+
+  function ordenarCorrida(key: SortKeyCorrida) {
+    setSortCorrida((atual) => (atual.key === key ? { key, dir: atual.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: DEFAULT_DIR_CORRIDA[key] }));
+  }
+
+  function ordenarTemporada(key: SortKeyTemporada) {
+    setSortTemporada((atual) => (atual.key === key ? { key, dir: atual.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: DEFAULT_DIR_TEMPORADA[key] }));
+  }
 
   const corridaSelecionada = corridaKey ? corridas.find((c) => c.key === corridaKey) : undefined;
 
@@ -86,8 +167,17 @@ function GrupoEqualizacao({
     setSelecionados(atual.includes(nome) ? atual.filter((n) => n !== nome) : [...atual, nome]);
   }
 
-  const rankingCorridaFiltrado = rankingCorrida.filter((r) => pilotosSelecionados.includes(r.nome));
-  const rankingTemporadaFiltrado = rankingTemporada.filter((r) => pilotosSelecionados.includes(r.nome));
+  const rankingCorridaFiltrado = sortBy(
+    rankingCorrida.filter((r) => pilotosSelecionados.includes(r.nome)),
+    (n) => valorCorrida(sortCorrida.key, n),
+    sortCorrida.dir
+  );
+  const rankingTemporadaFiltrado = sortBy(
+    rankingTemporada.filter((r) => pilotosSelecionados.includes(r.nome)),
+    (r) => valorTemporada(sortTemporada.key, r, faltasDoPiloto(r.nome)),
+    sortTemporada.dir
+  );
+  const historico = computeEqualizacaoHistorico(todasEtapas, categorias);
 
   const sub = !totalRanking
     ? 'aguardando dados'
@@ -133,10 +223,10 @@ function GrupoEqualizacao({
                 <th style={{ textAlign: 'left' }}>Piloto</th>
                 <th>Categoria</th>
                 <th>Faltas</th>
-                <th>Tempo Total</th>
-                <th>VMR</th>
-                <th>Top10 (méd.)</th>
-                <th>Pontos</th>
+                <SortTh label="Tempo Total" active={sortCorrida.key === 'tempoTotal'} dir={sortCorrida.dir} onClick={() => ordenarCorrida('tempoTotal')} />
+                <SortTh label="VMR" active={sortCorrida.key === 'vmr'} dir={sortCorrida.dir} onClick={() => ordenarCorrida('vmr')} />
+                <SortTh label="Top10 (méd.)" active={sortCorrida.key === 'top10Media'} dir={sortCorrida.dir} onClick={() => ordenarCorrida('top10Media')} />
+                <SortTh label="Pontos" active={sortCorrida.key === 'nota'} dir={sortCorrida.dir} onClick={() => ordenarCorrida('nota')} />
               </tr>
             </thead>
             <tbody>
@@ -167,34 +257,73 @@ function GrupoEqualizacao({
                 <th>#</th>
                 <th style={{ textAlign: 'left' }}>Piloto</th>
                 <th>Categoria</th>
-                <th>Faltas</th>
-                <th>T1</th>
-                <th>T2</th>
-                <th>T3</th>
-                <th>Part.</th>
-                <th>Média/corrida</th>
-                <th>Pontos acum.</th>
+                <SortTh label="Faltas" active={sortTemporada.key === 'faltas'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('faltas')} />
+                <SortTh label="T1" active={sortTemporada.key === 't1'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('t1')} />
+                <SortTh label="T2" active={sortTemporada.key === 't2'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('t2')} />
+                <SortTh label="T3" active={sortTemporada.key === 't3'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('t3')} />
+                <SortTh label="Part." active={sortTemporada.key === 'corridas'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('corridas')} />
+                <SortTh label="Média/corrida" active={sortTemporada.key === 'media'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('media')} />
+                <SortTh label="Pontos acum." active={sortTemporada.key === 'total'} dir={sortTemporada.dir} onClick={() => ordenarTemporada('total')} />
               </tr>
             </thead>
             <tbody>
-              {rankingTemporadaFiltrado.map((r, i) => (
-                <tr key={r.nome}>
-                  <td>
-                    <span className={`rank-badge${i < 3 ? ' top' : ''}`}>{i + 1}</span>
-                  </td>
-                  <td className="consist-nome">{titleCase(r.nome)}</td>
-                  <td>
-                    <span className={`cat-badge ${r.categoria}`}>{CATEGORIA_LABEL[r.categoria]}</span>
-                  </td>
-                  <td className="num">{faltasDoPiloto(r.nome) || '—'}</td>
-                  <td className="num">{r.porTurno[1] ? r.porTurno[1].toFixed(2) : '—'}</td>
-                  <td className="num">{r.porTurno[2] ? r.porTurno[2].toFixed(2) : '—'}</td>
-                  <td className="num">{r.porTurno[3] ? r.porTurno[3].toFixed(2) : '—'}</td>
-                  <td className="num">{r.corridas}</td>
-                  <td className="num">{r.media.toFixed(2)}</td>
-                  <td className="num accent-text">{r.total.toFixed(2)}</td>
-                </tr>
-              ))}
+              {rankingTemporadaFiltrado.map((r, i) => {
+                const aberto = expandido === r.nome;
+                const corridasPiloto = historico.get(r.nome) ?? [];
+                return (
+                  <Fragment key={r.nome}>
+                    <tr onClick={() => setExpandido(aberto ? null : r.nome)} style={{ cursor: 'pointer' }} title="Clique para ver corrida a corrida">
+                      <td>
+                        <span className={`rank-badge${i < 3 ? ' top' : ''}`}>{i + 1}</span>
+                      </td>
+                      <td className="consist-nome">
+                        {aberto ? '▾ ' : '▸ '}
+                        {titleCase(r.nome)}
+                      </td>
+                      <td>
+                        <span className={`cat-badge ${r.categoria}`}>{CATEGORIA_LABEL[r.categoria]}</span>
+                      </td>
+                      <td className="num">{faltasDoPiloto(r.nome) || '—'}</td>
+                      <td className="num">{r.porTurno[1] ? r.porTurno[1].toFixed(2) : '—'}</td>
+                      <td className="num">{r.porTurno[2] ? r.porTurno[2].toFixed(2) : '—'}</td>
+                      <td className="num">{r.porTurno[3] ? r.porTurno[3].toFixed(2) : '—'}</td>
+                      <td className="num">{r.corridas}</td>
+                      <td className="num">{r.media.toFixed(2)}</td>
+                      <td className="num accent-text">{r.total.toFixed(2)}</td>
+                    </tr>
+                    {aberto && (
+                      <tr>
+                        <td colSpan={10} style={{ padding: 0, background: 'var(--panel-2)' }}>
+                          <table className="consist-table" style={{ margin: '6px 10px 10px', width: 'calc(100% - 20px)' }}>
+                            <thead>
+                              <tr>
+                                <th style={{ textAlign: 'left' }}>Corrida</th>
+                                <th>Traçado</th>
+                                <th>Tempo Total</th>
+                                <th>VMR</th>
+                                <th>Top10 (méd.)</th>
+                                <th>Nota</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {corridasPiloto.map((n) => (
+                                <tr key={`${n.turno}-${n.corrida}-${n.categoria}`}>
+                                  <td style={{ textAlign: 'left' }}>T{n.turno}·C{n.corrida}</td>
+                                  <td className="num">{n.tracado ?? '—'}</td>
+                                  <td className="num">{formatTempo(n.tempoTotal)}</td>
+                                  <td className="num">{n.vmr.toFixed(3)}s</td>
+                                  <td className="num">{n.top10Media.toFixed(3)}s</td>
+                                  <td className="num accent-text">{n.nota.toFixed(2)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
